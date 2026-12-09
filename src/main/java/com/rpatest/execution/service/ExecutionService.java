@@ -1,5 +1,22 @@
 package com.rpatest.execution.service;
 
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
 import com.rpatest.common.exception.ConflictException;
 import com.rpatest.common.exception.InvalidRequestException;
 import com.rpatest.common.exception.NotFoundException;
@@ -9,8 +26,8 @@ import com.rpatest.execution.domain.RunStatus;
 import com.rpatest.execution.domain.ScenarioRun;
 import com.rpatest.execution.domain.StepRun;
 import com.rpatest.execution.engine.ScenarioExecutionEngine;
-import com.rpatest.execution.repository.ScenarioRunRepository;
 import com.rpatest.execution.report.RunCompletionHandler;
+import com.rpatest.execution.repository.ScenarioRunRepository;
 import com.rpatest.execution.repository.StepRunRepository;
 import com.rpatest.execution.web.RobotAvailabilityResponse;
 import com.rpatest.execution.web.RunResponse;
@@ -23,19 +40,6 @@ import com.rpatest.scenario.domain.ScenarioStep;
 import com.rpatest.scenario.domain.TestScenario;
 import com.rpatest.scenario.repository.ScenarioStepRepository;
 import com.rpatest.scenario.repository.TestScenarioRepository;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.concurrent.Executor;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ExecutionService {
@@ -135,16 +139,30 @@ public class ExecutionService {
         // пережить удаление сценария и не требовать отдельного GET .../scenarios/{id} на фронте.
         ScenarioRun run = runRepository.save(new ScenarioRun(scenarioId, triggeredBy, startStepId, scenario.getName()));
         Long runId = run.getId();
-        executor.execute(() -> {
-            try {
-                engine.runScenario(runId, startStepId);
-            } finally {
-                completionHandler.onRunFinished(runId, sendReportByMail);
-            }
-        });
+        submitAfterCommit(runId, startStepId, sendReportByMail);
         return toResponse(run, List.of());
     }
 
+    private void submitAfterCommit(Long runId, Long staartStepId, boolean sendReportByMail){
+        Runnable task = () -> {
+            try {
+                engine.runScenario(runId, staartStepId);
+            } finally {
+                completionHandler.onRunFinished(runId, sendReportByMail);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override 
+                public void afterCommit(){
+                    executor.execute(task);
+                }
+            });
+            
+        } else {
+            executor.execute(task);
+        }
+    }
     /**
      * Newest first by {@code startedAt}; runs that are still {@code PENDING} (no {@code startedAt}
      * yet) are the newest of all, so they come first ({@code nullsFirst}, stated explicitly instead of
