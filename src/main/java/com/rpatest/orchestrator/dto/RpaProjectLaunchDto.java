@@ -25,6 +25,7 @@ public record RpaProjectLaunchDto(
     }
 
     public boolean isSuccess() {
-        return !Boolean.FALSE.equals(success);
+        // Строго true: null (запуск убит через оркестратор, success не выставлен) — не успех.
+        return Boolean.TRUE.equals(success);
     }
 }
