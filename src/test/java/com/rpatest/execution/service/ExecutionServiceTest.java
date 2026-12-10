@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -43,6 +44,7 @@ import com.rpatest.execution.web.RunSummaryResponse;
 import com.rpatest.execution.web.StepRunResponse;
 import com.rpatest.orchestrator.client.AssignmentsPort;
 import com.rpatest.orchestrator.client.RobotsPort;
+import com.rpatest.orchestrator.exception.OrchestratorApiException;
 import com.rpatest.orchestrator.dto.RobotDto;
 import com.rpatest.orchestrator.dto.RobotRunStatus;
 import com.rpatest.scenario.domain.ScenarioStep;
@@ -332,6 +334,24 @@ class ExecutionServiceTest {
 
         verify(assignmentsPort).stop(42);
         assertThat(response.status()).isEqualTo(RunStatus.STOPPED);
+    }
+
+    @Test
+    void stopRunSurvivesFailingOrchestratorStopCall() {
+        ScenarioRun run = run(100L, 1L);
+        run.markRunning();
+        when(runRepository.findById(100L)).thenReturn(Optional.of(run));
+        StepRun runningStep = new StepRun(100L, 5L);
+        runningStep.markRunning();
+        runningStep.setOrchestratorAssignmentId(42);
+        when(stepRunRepository.findByScenarioRunId(100L)).thenReturn(List.of(runningStep));
+        doThrow(new OrchestratorApiException("orchestrator is down")).when(assignmentsPort).stop(42);
+
+        RunResponse response = service.stopRun(100L);
+
+        verify(assignmentsPort).stop(42);
+        assertThat(response.status()).isEqualTo(RunStatus.STOPPED);
+        verify(runRepository).save(run);
     }
 
     @Test

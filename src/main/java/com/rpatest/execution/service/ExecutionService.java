@@ -40,7 +40,9 @@ import com.rpatest.scenario.domain.ScenarioStep;
 import com.rpatest.scenario.domain.TestScenario;
 import com.rpatest.scenario.repository.ScenarioStepRepository;
 import com.rpatest.scenario.repository.TestScenarioRepository;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @Service
 public class ExecutionService {
 
@@ -221,7 +223,14 @@ public class ExecutionService {
         for (StepRun step : steps) {
             if (step.getStatus() == RunStatus.RUNNING) {
                 if (step.getOrchestratorAssignmentId() != null) {
-                    assignmentsPort.stop(step.getOrchestratorAssignmentId());
+                    try {
+                        assignmentsPort.stop(step.getOrchestratorAssignmentId());
+                    } catch (RuntimeException e) {
+                        // Best-effort: the DB status is the cancellation signal for the engine,
+                        // so a failing orchestrator call must not block the stop itself.
+                        log.warn("Failed to stop assignment {} of step {} in run {}: {}",
+                                step.getOrchestratorAssignmentId(), step.getStepId(), runId, e.toString());
+                    }
                 }
                 step.markFailed("Остановлено пользователем");
                 stepRunRepository.save(step);
