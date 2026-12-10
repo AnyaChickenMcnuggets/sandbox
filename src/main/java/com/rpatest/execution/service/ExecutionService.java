@@ -159,10 +159,10 @@ public class ExecutionService {
         return toResponse(run, List.of());
     }
 
-    private void submitAfterCommit(Long runId, Long staartStepId, boolean sendReportByMail) {
+    private void submitAfterCommit(Long runId, Long startStepId, boolean sendReportByMail) {
         Runnable task = () -> {
             try {
-                engine.runScenario(runId, staartStepId);
+                engine.runScenario(runId, startStepId);
             } finally {
                 completionHandler.onRunFinished(runId, sendReportByMail);
             }
