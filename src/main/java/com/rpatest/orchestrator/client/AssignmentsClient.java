@@ -21,7 +21,10 @@ public class AssignmentsClient implements AssignmentsPort {
     }
 
     @Override
-    @Retry(name = "orchestrator-write")
+    // Без @Retry: создание задания неидемпотентно (уникальное имя _<runId>_<stepId>) — при
+    // повторе после потерянного ответа получим либо дубликат-сироту (cleanup его никогда не
+    // удалит, orchestratorAssignmentId выставляется только после успешного create), либо
+    // конфликт имён и ложное падение шага, хотя задание уже создано.
     @CircuitBreaker(name = "orchestrator")
     public AssignmentDto create(AssignmentCreateDto request) {
         return OrchestratorClientSupport.execute("create assignment " + request.name(), () -> {

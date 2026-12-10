@@ -25,7 +25,8 @@ public class ExchangeQueuesClient implements ExchangeQueuesPort {
     }
 
     @Override
-    @Retry(name = "orchestrator-write")
+    // Без @Retry: POST не идемпотентен — при повторе после потерянного ответа очередь
+    // либо создастся дубликатом по имени (конфликт), либо шаг упадёт, хотя очередь уже есть.
     @CircuitBreaker(name = "orchestrator")
     public void create(ExchangeQueueCreateDto request) {
         OrchestratorClientSupport.execute("create exchange queue " + request.name(), () -> restClient.post()
@@ -52,7 +53,8 @@ public class ExchangeQueuesClient implements ExchangeQueuesPort {
     }
 
     @Override
-    @Retry(name = "orchestrator-write")
+    // Без @Retry: enqueue добавляет элемент — при повторе после потерянного ответа та же
+    // транзакция добавится дважды (эндпоинт поддерживает idempotencyKey, но мы его не шлём).
     @CircuitBreaker(name = "orchestrator")
     public void enqueue(String queueName, EnqueueExchangeQueueDto item) {
         OrchestratorClientSupport.execute("enqueue item into " + queueName, () -> restClient.put()

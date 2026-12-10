@@ -3,7 +3,6 @@ package com.rpatest.orchestrator.auth;
 import com.rpatest.config.OrchestratorProperties;
 import com.rpatest.orchestrator.dto.LoginDto;
 import com.rpatest.orchestrator.exception.OrchestratorAuthException;
-import io.github.resilience4j.retry.annotation.Retry;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -52,7 +51,8 @@ public class OrchestratorAuthService {
         return getValidToken();
     }
 
-    @Retry(name = "orchestrator-write")
+    // Без @Retry: приватный метод вызывается self-invocation, Spring AOP его не перехватывает —
+    // аннотация молча не работала бы и вводила в заблуждение.
     private String login() {
         OrchestratorProperties.Credentials credentials = properties.getCredentials();
         LoginDto request = new LoginDto(credentials.getUsername(), credentials.getPassword());
