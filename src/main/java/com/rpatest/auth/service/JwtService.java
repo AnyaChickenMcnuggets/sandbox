@@ -58,12 +58,16 @@ public class JwtService {
         return properties.getAccessTokenTtl();
     }
 
-    /** {@code null}, если токен отсутствует/просрочен/подделан — не бросает наружу detали jjwt. */
+    /** {@code null}, если токен отсутствует/просрочен/подделан — не бросает наружу детали jjwt. */
     public AccessTokenClaims parse(String token) {
         try {
             Claims claims = Jwts.parser().verifyWith(signingKey).build()
                     .parseSignedClaims(token).getPayload();
-            return new AccessTokenClaims(claims.getSubject(), Role.valueOf(claims.get(ROLE_CLAIM, String.class)));
+            String role = claims.get(ROLE_CLAIM, String.class);
+            if (role == null) {
+                return null;
+            }
+            return new AccessTokenClaims(claims.getSubject(), Role.valueOf(role));
         } catch (JwtException | IllegalArgumentException e) {
             return null;
         }

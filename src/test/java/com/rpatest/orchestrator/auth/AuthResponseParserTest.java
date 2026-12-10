@@ -43,4 +43,13 @@ class AuthResponseParserTest {
         assertThatThrownBy(() -> parser.extractToken("{\"unexpected\":\"value\"}"))
                 .isInstanceOf(OrchestratorAuthException.class);
     }
+
+    @Test
+    void unrecognizedFieldMessageNeverLeaksTheResponseBody() {
+        // при расхождении схемы в ответе может оказаться токен — сообщение уходит в лог
+        // и клиенту, поэтому тело ответа в него включаться не должно
+        assertThatThrownBy(() -> parser.extractToken("{\"sneaky\":\"secret-token-value\"}"))
+                .isInstanceOf(OrchestratorAuthException.class)
+                .hasMessageNotContaining("secret-token-value");
+    }
 }

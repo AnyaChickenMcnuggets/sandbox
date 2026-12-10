@@ -54,7 +54,10 @@ public class AuthResponseParser {
         } catch (Exception e) {
             throw new OrchestratorAuthException("Failed to parse the orchestrator authentication response", e);
         }
-        throw new OrchestratorAuthException("Authentication response has no recognizable token field: " + value);
+        // Тело ответа сюда не включаем: при расхождении схемы ответа оркестратора оно может
+        // содержать токен, а сообщение уходит в лог и в тело 502-ответа клиенту.
+        throw new OrchestratorAuthException(
+                "Authentication response has no recognizable token field (expected one of " + TOKEN_FIELD_NAMES + ")");
     }
 
     private String stripQuotes(String value) {
