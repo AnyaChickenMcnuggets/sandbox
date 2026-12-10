@@ -511,7 +511,7 @@ class QueueCheckStepExecutorTest {
                                 .thenReturn(Optional.of(new ExchangeQueueDto(queuId, "q", null, 0, 0, null)));
                 when(cancellationChecker.isStopped(1L)).thenReturn(true);
 
-                ScenarioStep step = step(Map.of("qeueuName", "q", "expectedStatusCounts", Map.of("SUCCESS", 1)));
+                ScenarioStep step = step(Map.of("queueName", "q", "expectedStatusCounts", Map.of("SUCCESS", 1)));
                 StepRun stepRun = new StepRun(1L, 2L);
                 assertThatThrownBy(() -> executor.execute(stepRun, step))
                                 .isInstanceOf(StepExecutionException.class).hasMessageContaining("was cancelled");
