@@ -1,28 +1,39 @@
 package com.rpatest.execution.engine;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
 import com.rpatest.config.OrchestratorProperties;
 import com.rpatest.execution.domain.StepRun;
 import com.rpatest.orchestrator.client.RpaProjectLaunchesPort;
 import com.rpatest.orchestrator.dto.RpaProjectLaunchDto;
 import com.rpatest.orchestrator.util.OrchestratorNarration;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.Comparator;
-import java.util.List;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
+
+import lombok.RequiredArgsConstructor;
 
 /**
- * Отслеживает реальное выполнение задания: не по {@code AssignmentStatus} (он лишь отражает, что
- * оркестратор поставил проект в очередь выполнения — {@code RpaProjectQueue}), а по фактическому
- * запуску на роботе ({@code RpaProjectLaunches}). Пока запись о запуске не появилась, задание
- * либо ещё в очереди ожидания, либо ещё не подхвачено ни одним роботом; появление записи с
- * {@code completedAt}/{@code killedAt} — единственный надёжный сигнал реального завершения.
- * На каждой итерации публикует текущее состояние через {@link StepProgressReporter} — иначе
+ * Отслеживает реальное выполнение задания: не по {@code AssignmentStatus} (он
+ * лишь отражает, что
+ * оркестратор поставил проект в очередь выполнения — {@code RpaProjectQueue}),
+ * а по фактическому
+ * запуску на роботе ({@code RpaProjectLaunches}). Пока запись о запуске не
+ * появилась, задание
+ * либо ещё в очереди ожидания, либо ещё не подхвачено ни одним роботом;
+ * появление записи с
+ * {@code completedAt}/{@code killedAt} — единственный надёжный сигнал реального
+ * завершения.
+ * На каждой итерации публикует текущее состояние через
+ * {@link StepProgressReporter} — иначе
  * долгий (минуты) поллинг снаружи неотличим от зависания.
  */
 @Component
+@RequiredArgsConstructor
 public class StatusPoller {
 
     private static final Logger log = LoggerFactory.getLogger(StatusPoller.class);
@@ -31,22 +42,15 @@ public class StatusPoller {
     private final OrchestratorLookup orchestratorLookup;
     private final StepProgressReporter progressReporter;
     private final OrchestratorProperties properties;
-
-    public StatusPoller(
-            RpaProjectLaunchesPort rpaProjectLaunchesPort,
-            OrchestratorLookup orchestratorLookup,
-            StepProgressReporter progressReporter,
-            OrchestratorProperties properties) {
-        this.rpaProjectLaunchesPort = rpaProjectLaunchesPort;
-        this.orchestratorLookup = orchestratorLookup;
-        this.progressReporter = progressReporter;
-        this.properties = properties;
-    }
+    private final RunCancellationChecker cancellationChecker;
 
     /**
-     * @param timeout максимальное время ожидания; {@code null} — без ограничения (ADR 0005, источник
-     *                значения — только {@code JobStepConfig.timeoutSeconds} шага сценария)
-     * @param interval интервал опроса; {@code null} — {@code orchestrator.polling.interval}
+     * @param timeout  максимальное время ожидания; {@code null} — без ограничения
+     *                 (ADR 0005, источник
+     *                 значения — только {@code JobStepConfig.timeoutSeconds} шага
+     *                 сценария)
+     * @param interval интервал опроса; {@code null} —
+     *                 {@code orchestrator.polling.interval}
      */
     public RpaProjectLaunchDto pollUntilTerminal(
             StepRun stepRun, int assignmentId, String assignmentLabel, Duration timeout, Duration interval) {
@@ -54,6 +58,10 @@ public class StatusPoller {
         Instant deadline = timeout == null ? null : Instant.now().plus(timeout);
         int attempt = 0;
         while (true) {
+            if (cancellationChecker.isStopped(stepRun.getScenarioRunId())) {
+                throw new StepExecutionException(
+                        "Waiting for assignment '" + assignmentLabel + "' was cancelled: the run was stopped");
+            }
             attempt++;
             List<RpaProjectLaunchDto> launches = rpaProjectLaunchesPort.getByAssignment(assignmentId);
             RpaProjectLaunchDto latest = latestLaunch(launches);
@@ -64,8 +72,10 @@ public class StatusPoller {
             }
 
             String state = describeState(assignmentId, latest);
-            log.debug("Poll attempt #{} for assignment '{}' (id={}): {}", attempt, assignmentLabel, assignmentId, state);
-            progressReporter.report(stepRun, "Assignment '" + assignmentLabel + "' " + state + " (attempt #" + attempt + ")");
+            log.debug("Poll attempt #{} for assignment '{}' (id={}): {}", attempt, assignmentLabel, assignmentId,
+                    state);
+            progressReporter.report(stepRun,
+                    "Assignment '" + assignmentLabel + "' " + state + " (attempt #" + attempt + ")");
 
             if (deadline != null && Instant.now().isAfter(deadline)) {
                 throw new StepExecutionException(

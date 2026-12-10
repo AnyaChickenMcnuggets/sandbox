@@ -10,6 +10,21 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Executor;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+
 import com.rpatest.common.exception.ConflictException;
 import com.rpatest.common.exception.InvalidRequestException;
 import com.rpatest.common.exception.NotFoundException;
@@ -35,19 +50,6 @@ import com.rpatest.scenario.domain.ScenarioStepType;
 import com.rpatest.scenario.domain.TestScenario;
 import com.rpatest.scenario.repository.ScenarioStepRepository;
 import com.rpatest.scenario.repository.TestScenarioRepository;
-import java.util.Map;
-import java.lang.reflect.Field;
-import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.Executor;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 
 class ExecutionServiceTest {
 
@@ -71,12 +73,14 @@ class ExecutionServiceTest {
         assignmentsPort = mock(AssignmentsPort.class);
         robotsPort = mock(RobotsPort.class);
         completionHandler = mock(RunCompletionHandler.class);
-        // По умолчанию роботов достаточно (2 из 2 свободны) — тесты, которые не про блокировку
+        // По умолчанию роботов достаточно (2 из 2 свободны) — тесты, которые не про
+        // блокировку
         // запуска, не должны заботиться об этом сами.
         when(robotsPort.list()).thenReturn(List.of(robot(1, RobotRunStatus.IDLE), robot(2, RobotRunStatus.IDLE)));
         Executor synchronousExecutor = Runnable::run;
         service = new ExecutionService(scenarioRepository, runRepository, stepRunRepository, scenarioStepRepository,
-                engine, assignmentsPort, robotsPort, new OrchestratorProperties(), completionHandler, synchronousExecutor);
+                engine, assignmentsPort, robotsPort, new OrchestratorProperties(), completionHandler,
+                synchronousExecutor);
     }
 
     @Test
@@ -102,6 +106,25 @@ class ExecutionServiceTest {
         RunResponse response = service.startRun(1L, "tester");
 
         assertThat(response.id()).isEqualTo(100L);
+    }
+
+    @Test
+    void stopRunMarksRunningStepsWithoutAssignmentAsFailedToo() {
+        // QUEUE_CHECK не имеет assignment - его поллинг прерывает
+        // RunCancellationChecker,
+        // но в БД шаг должен быть помечен сразу, а не по истечении интервала опроса
+        ScenarioRun run = run(100L, 1L);
+        run.markRunning();
+        when(runRepository.findById(100L)).thenReturn(Optional.of(run));
+        StepRun queueCheck = new StepRun(100L, 5L, "check", ScenarioStepType.QUEUE_CHECK);
+        queueCheck.markRunning();
+        when(stepRunRepository.findByScenarioRunId(100L)).thenReturn(List.of(queueCheck));
+
+        RunResponse response = service.stopRun(100L);
+
+        verify(assignmentsPort, never()).stop(anyInt());
+        assertThat(queueCheck.getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(response.status()).isEqualTo(RunStatus.STOPPED);
     }
 
     @Test
@@ -133,7 +156,8 @@ class ExecutionServiceTest {
 
     @Test
     void getRobotAvailabilityReportsNotAllowedWhenNotEnoughFreeRobots() {
-        // тот же снимок, который используют фронт для поллинга и сам запуск для решения — не
+        // тот же снимок, который используют фронт для поллинга и сам запуск для решения
+        // — не
         // побочный эффект, не создаёт прогон, не бросает исключение
         when(robotsPort.list()).thenReturn(List.of(
                 robot(1, RobotRunStatus.IDLE), robot(2, RobotRunStatus.RUNNING), robot(3, RobotRunStatus.RUNNING)));
@@ -169,8 +193,10 @@ class ExecutionServiceTest {
 
     @Test
     void startRunSavesScenarioNameDenormalizedOnTheRun() {
-        // имя сценария сохраняется на StepRun в момент запуска — история прогонов не должна
-        // зависеть от отдельного GET .../scenarios/{id} и должна пережить удаление сценария
+        // имя сценария сохраняется на StepRun в момент запуска — история прогонов не
+        // должна
+        // зависеть от отдельного GET .../scenarios/{id} и должна пережить удаление
+        // сценария
         when(scenarioRepository.findById(1L)).thenReturn(Optional.of(scenario("My Scenario")));
         when(runRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -248,8 +274,10 @@ class ExecutionServiceTest {
 
     @Test
     void getRunUsesDenormalizedStepNameAndTypeWhenScenarioStepNoLongerExists() {
-        // после удаления/пересоздания scenario_step (см. V9-миграция) step_id у старого StepRun
-        // становится null — имя/тип шага должны при этом браться из самого StepRun, а не из
+        // после удаления/пересоздания scenario_step (см. V9-миграция) step_id у старого
+        // StepRun
+        // становится null — имя/тип шага должны при этом браться из самого StepRun, а
+        // не из
         // live-join, который в этом случае ничего не найдёт
         ScenarioRun run = run(100L, 1L);
         when(runRepository.findById(100L)).thenReturn(Optional.of(run));
@@ -267,8 +295,10 @@ class ExecutionServiceTest {
 
     @Test
     void getRunOrdersStepsByScenarioPositionRegardlessOfRepositoryReturnOrder() {
-        // StepRun(PENDING) заводятся все разом при старте рана (см. ScenarioExecutionEngine), а
-        // findByScenarioRunId ничего не гарантирует про порядок — сортировать нужно по позиции
+        // StepRun(PENDING) заводятся все разом при старте рана (см.
+        // ScenarioExecutionEngine), а
+        // findByScenarioRunId ничего не гарантирует про порядок — сортировать нужно по
+        // позиции
         // шага в сценарии, а не полагаться на порядок из БД
         ScenarioRun run = run(100L, 1L);
         when(runRepository.findById(100L)).thenReturn(Optional.of(run));

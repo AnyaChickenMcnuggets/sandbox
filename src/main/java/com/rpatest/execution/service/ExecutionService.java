@@ -86,10 +86,14 @@ public class ExecutionService {
     }
 
     /**
-     * Снимок доступности роботов для поллинга фронтом — то же самое условие, которое
-     * {@link #requireEnoughFreeRobots()} проверяет непосредственно перед запуском, но без побочных
-     * эффектов и без исключения: фронт может опрашивать это постоянно, чтобы держать кнопку
-     * "Запустить" в актуальном заблокированном/разблокированном состоянии, не дожидаясь попытки
+     * Снимок доступности роботов для поллинга фронтом — то же самое условие,
+     * которое
+     * {@link #requireEnoughFreeRobots()} проверяет непосредственно перед запуском,
+     * но без побочных
+     * эффектов и без исключения: фронт может опрашивать это постоянно, чтобы
+     * держать кнопку
+     * "Запустить" в актуальном заблокированном/разблокированном состоянии, не
+     * дожидаясь попытки
      * запуска и её возможного {@code 409}.
      */
     @Transactional(readOnly = true)
@@ -101,11 +105,16 @@ public class ExecutionService {
     }
 
     /**
-     * @param startStepId если задан — прогон начинается с этого шага, а не с корней DAG (например,
-     *                    чтобы перезапустить только "зависший" JOB или повторить QUEUE_CHECK, не
-     *                    пересоздавая уже готовые предшествующие очереди/задания заново). Шаги
-     *                    "до" него по DAG обход не затронет — они останутся PENDING, ответственность
-     *                    за то, что их предпосылки (например, данные во входной очереди) уже
+     * @param startStepId если задан — прогон начинается с этого шага, а не с корней
+     *                    DAG (например,
+     *                    чтобы перезапустить только "зависший" JOB или повторить
+     *                    QUEUE_CHECK, не
+     *                    пересоздавая уже готовые предшествующие очереди/задания
+     *                    заново). Шаги
+     *                    "до" него по DAG обход не затронет — они останутся
+     *                    PENDING, ответственность
+     *                    за то, что их предпосылки (например, данные во входной
+     *                    очереди) уже
      *                    выполнены, лежит на вызывающем.
      */
     @Transactional
@@ -114,9 +123,12 @@ public class ExecutionService {
     }
 
     /**
-     * @param sendReportByMail отправить тому, кто запустил, письмо о завершении прогона (см.
-     *                         {@code ReportNotifier}). Если на сервере отправка не включена - сразу
-     *                         400, до создания прогона: молча не отправить письмо хуже, чем отказать.
+     * @param sendReportByMail отправить тому, кто запустил, письмо о завершении
+     *                         прогона (см.
+     *                         {@code ReportNotifier}). Если на сервере отправка не
+     *                         включена - сразу
+     *                         400, до создания прогона: молча не отправить письмо
+     *                         хуже, чем отказать.
      */
     @Transactional
     public RunResponse startRun(Long scenarioId, String triggeredBy, Long startStepId, boolean sendReportByMail) {
@@ -135,15 +147,17 @@ public class ExecutionService {
                         "Шаг " + startStepId + " не принадлежит сценарию " + scenarioId);
             }
         }
-        // Имя сценария сохраняется на момент запуска (денормализация) — история прогонов должна
-        // пережить удаление сценария и не требовать отдельного GET .../scenarios/{id} на фронте.
+        // Имя сценария сохраняется на момент запуска (денормализация) — история
+        // прогонов должна
+        // пережить удаление сценария и не требовать отдельного GET .../scenarios/{id}
+        // на фронте.
         ScenarioRun run = runRepository.save(new ScenarioRun(scenarioId, triggeredBy, startStepId, scenario.getName()));
         Long runId = run.getId();
         submitAfterCommit(runId, startStepId, sendReportByMail);
         return toResponse(run, List.of());
     }
 
-    private void submitAfterCommit(Long runId, Long staartStepId, boolean sendReportByMail){
+    private void submitAfterCommit(Long runId, Long staartStepId, boolean sendReportByMail) {
         Runnable task = () -> {
             try {
                 engine.runScenario(runId, staartStepId);
@@ -153,21 +167,26 @@ public class ExecutionService {
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override 
-                public void afterCommit(){
+                @Override
+                public void afterCommit() {
                     executor.execute(task);
                 }
             });
-            
+
         } else {
             executor.execute(task);
         }
     }
+
     /**
-     * Newest first by {@code startedAt}; runs that are still {@code PENDING} (no {@code startedAt}
-     * yet) are the newest of all, so they come first ({@code nullsFirst}, stated explicitly instead of
-     * relying on the DB default). {@code id} breaks ties, so paging is stable. An unknown
-     * {@code scenarioId} gives an empty page, not 404: history outlives a deleted scenario.
+     * Newest first by {@code startedAt}; runs that are still {@code PENDING} (no
+     * {@code startedAt}
+     * yet) are the newest of all, so they come first ({@code nullsFirst}, stated
+     * explicitly instead of
+     * relying on the DB default). {@code id} breaks ties, so paging is stable. An
+     * unknown
+     * {@code scenarioId} gives an empty page, not 404: history outlives a deleted
+     * scenario.
      */
     @Transactional(readOnly = true)
     public PageResponse<RunSummaryResponse> listRuns(Long scenarioId, int page, int size) {
@@ -200,8 +219,10 @@ public class ExecutionService {
         }
         List<StepRun> steps = stepRunRepository.findByScenarioRunId(runId);
         for (StepRun step : steps) {
-            if (step.getStatus() == RunStatus.RUNNING && step.getOrchestratorAssignmentId() != null) {
-                assignmentsPort.stop(step.getOrchestratorAssignmentId());
+            if (step.getStatus() == RunStatus.RUNNING) {
+                if (step.getOrchestratorAssignmentId() != null) {
+                    assignmentsPort.stop(step.getOrchestratorAssignmentId());
+                }
                 step.markFailed("Остановлено пользователем");
                 stepRunRepository.save(step);
             }
@@ -212,11 +233,16 @@ public class ExecutionService {
     }
 
     /**
-     * Не позволяет ставить прогон в очередь, если на оркестраторе заведомо некому его исполнять —
-     * иначе {@code JOB}-шаг просто зависает в {@code RpaProjectQueue} в ожидании робота (см.
-     * {@code StatusPoller}), и об этом узнают только по таймауту через полчаса. Порог настраивается
-     * ({@code orchestrator.min-free-robots}, по умолчанию 2) — проверяется независимо от того,
-     * есть ли в самом сценарии/точке возобновления (см. {@code startStepId}) хотя бы один JOB-шаг:
+     * Не позволяет ставить прогон в очередь, если на оркестраторе заведомо некому
+     * его исполнять —
+     * иначе {@code JOB}-шаг просто зависает в {@code RpaProjectQueue} в ожидании
+     * робота (см.
+     * {@code StatusPoller}), и об этом узнают только по таймауту через полчаса.
+     * Порог настраивается
+     * ({@code orchestrator.min-free-robots}, по умолчанию 2) — проверяется
+     * независимо от того,
+     * есть ли в самом сценарии/точке возобновления (см. {@code startStepId}) хотя
+     * бы один JOB-шаг:
      * это осознанно простой блок, а не анализ конкретной топологии DAG.
      */
     private void requireEnoughFreeRobots() {
@@ -235,7 +261,8 @@ public class ExecutionService {
 
     private RunResponse toResponse(ScenarioRun run, List<StepRun> steps) {
         Map<Long, ScenarioStep> stepsById = new HashMap<>();
-        // stepId бывает null у StepRun, чей scenario_step с тех пор удалён (см. V9-миграцию) —
+        // stepId бывает null у StepRun, чей scenario_step с тех пор удалён (см.
+        // V9-миграцию) —
         // findAllById не принимает null в списке id, отфильтровываем перед запросом.
         List<Long> stepIds = steps.stream().map(StepRun::getStepId).filter(Objects::nonNull).toList();
         if (!stepIds.isEmpty()) {
@@ -243,8 +270,10 @@ public class ExecutionService {
         }
         List<StepRunResponse> stepResponses = steps.stream()
                 // Порядок вставки StepRun (все PENDING заводятся разом при старте рана, см.
-                // ScenarioExecutionEngine) не совпадает с порядком выполнения шагов в сценарии —
-                // сортируем по ScenarioStep.position, той же величине, по которой движок обходит DAG.
+                // ScenarioExecutionEngine) не совпадает с порядком выполнения шагов в сценарии
+                // —
+                // сортируем по ScenarioStep.position, той же величине, по которой движок
+                // обходит DAG.
                 .sorted(Comparator.comparingInt(s -> {
                     ScenarioStep step = stepsById.get(s.getStepId());
                     return step != null ? step.getPosition() : Integer.MAX_VALUE;

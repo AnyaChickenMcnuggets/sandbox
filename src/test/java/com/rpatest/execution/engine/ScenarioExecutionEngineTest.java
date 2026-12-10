@@ -1,22 +1,13 @@
 package com.rpatest.execution.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-
-import com.rpatest.execution.domain.RunStatus;
-import com.rpatest.execution.domain.ScenarioRun;
-import com.rpatest.execution.domain.StepRun;
-import com.rpatest.execution.repository.ScenarioRunRepository;
-import com.rpatest.execution.repository.StepRunRepository;
-import com.rpatest.scenario.domain.ScenarioStep;
-import com.rpatest.scenario.domain.ScenarioStepEdge;
-import com.rpatest.scenario.domain.ScenarioStepType;
-import com.rpatest.scenario.repository.ScenarioStepEdgeRepository;
-import com.rpatest.scenario.repository.ScenarioStepRepository;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
@@ -32,8 +23,20 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import com.rpatest.execution.domain.RunStatus;
+import com.rpatest.execution.domain.ScenarioRun;
+import com.rpatest.execution.domain.StepRun;
+import com.rpatest.execution.repository.ScenarioRunRepository;
+import com.rpatest.execution.repository.StepRunRepository;
+import com.rpatest.scenario.domain.ScenarioStep;
+import com.rpatest.scenario.domain.ScenarioStepEdge;
+import com.rpatest.scenario.domain.ScenarioStepType;
+import com.rpatest.scenario.repository.ScenarioStepEdgeRepository;
+import com.rpatest.scenario.repository.ScenarioStepRepository;
 
 class ScenarioExecutionEngineTest {
 
@@ -43,6 +46,7 @@ class ScenarioExecutionEngineTest {
     private StepRunRepository stepRunRepository;
     private Map<Long, StepRun> savedStepRunsById;
     private ScenarioRun run;
+    private RunCancellationChecker cancellationChecker;
 
     @BeforeEach
     void setUp() {
@@ -50,6 +54,7 @@ class ScenarioExecutionEngineTest {
         edgeRepository = mock(ScenarioStepEdgeRepository.class);
         runRepository = mock(ScenarioRunRepository.class);
         stepRunRepository = mock(StepRunRepository.class);
+        cancellationChecker = mock(RunCancellationChecker.class);
         savedStepRunsById = new ConcurrentHashMap<>();
 
         run = new ScenarioRun(100L, "tester");
@@ -101,26 +106,29 @@ class ScenarioExecutionEngineTest {
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
                 List.of(succeedingExecutor, alsoSupports(succeedingExecutor, ScenarioStepType.QUEUE)),
-                Runnable::run);
+                Runnable::run, cancellationChecker);
 
         engine.runScenario(10L);
 
-        Set<Long> executedStepIds = savedStepRunsById.values().stream().map(StepRun::getStepId).collect(java.util.stream.Collectors.toSet());
+        Set<Long> executedStepIds = savedStepRunsById.values().stream().map(StepRun::getStepId)
+                .collect(java.util.stream.Collectors.toSet());
         assertThat(executedStepIds).containsExactlyInAnyOrder(1L, 2L, 3L);
         assertThat(run.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
     }
 
     @Test
     void preCreatedStepRunsCarryDenormalizedStepNameAndType() {
-        // имя/тип шага записываются на StepRun сразу при пре-создании (PENDING), а не только когда
-        // движок реально дошёл до шага — переживает последующее удаление/пересоздание scenario_step
+        // имя/тип шага записываются на StepRun сразу при пре-создании (PENDING), а не
+        // только когда
+        // движок реально дошёл до шага — переживает последующее удаление/пересоздание
+        // scenario_step
         ScenarioStep job = step(1L, ScenarioStepType.JOB, "My Job");
         when(stepRepository.findByScenarioIdOrderByPosition(100L)).thenReturn(List.of(job));
         when(edgeRepository.findByStepIds(any())).thenReturn(List.of());
 
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
-                List.of(new RecordingExecutor(null)), Runnable::run);
+                List.of(new RecordingExecutor(null)), Runnable::run, cancellationChecker);
 
         engine.runScenario(10L);
 
@@ -151,11 +159,12 @@ class ScenarioExecutionEngineTest {
 
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
-                List.of(failingJobExecutor, queueExecutor), Runnable::run);
+                List.of(failingJobExecutor, queueExecutor), Runnable::run, cancellationChecker);
 
         engine.runScenario(10L);
 
-        // queueA пре-создаётся как PENDING вместе со всеми шагами сценария (см. новый тест ниже),
+        // queueA пре-создаётся как PENDING вместе со всеми шагами сценария (см. новый
+        // тест ниже),
         // но так и остаётся PENDING — до него обход DAG не доходит, потому что job упал
         assertThat(savedStepRunsById).hasSize(2);
         StepRun jobRun = stepRunFor(1L);
@@ -166,11 +175,16 @@ class ScenarioExecutionEngineTest {
     }
 
     @Test
-    void preCreatesPendingStepRunsForNotYetReachedStepsSoFullTopologyIsVisibleImmediately() throws InterruptedException {
-        // Пользователь: пока JOB ещё выполняется, последующий QUEUE_CHECK вообще не виден в
-        // GET /api/v1/runs/{runId} — непонятно, что это за этап и вообще есть ли он в сценарии.
-        // StepRun для шага раньше создавался только когда обход DAG до него реально доходил;
-        // теперь все StepRun сценария заводятся как PENDING сразу в начале runScenario, до обхода.
+    void preCreatesPendingStepRunsForNotYetReachedStepsSoFullTopologyIsVisibleImmediately()
+            throws InterruptedException {
+        // Пользователь: пока JOB ещё выполняется, последующий QUEUE_CHECK вообще не
+        // виден в
+        // GET /api/v1/runs/{runId} — непонятно, что это за этап и вообще есть ли он в
+        // сценарии.
+        // StepRun для шага раньше создавался только когда обход DAG до него реально
+        // доходил;
+        // теперь все StepRun сценария заводятся как PENDING сразу в начале runScenario,
+        // до обхода.
         ScenarioStep job = step(1L, ScenarioStepType.JOB, "job");
         ScenarioStep checkInput = step(2L, ScenarioStepType.QUEUE_CHECK, "checkInput");
         when(stepRepository.findByScenarioIdOrderByPosition(100L)).thenReturn(List.of(job, checkInput));
@@ -205,7 +219,7 @@ class ScenarioExecutionEngineTest {
         try {
             ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                     stepRepository, edgeRepository, runRepository, stepRunRepository,
-                    List.of(blockingJobExecutor, queueCheckExecutor), pool);
+                    List.of(blockingJobExecutor, queueCheckExecutor), pool, cancellationChecker);
 
             CompletableFuture<Void> runFuture = CompletableFuture.runAsync(() -> engine.runScenario(10L), pool);
             assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
@@ -237,7 +251,7 @@ class ScenarioExecutionEngineTest {
                 List.of(succeedingExecutor,
                         alsoSupports(succeedingExecutor, ScenarioStepType.QUEUE),
                         alsoSupports(succeedingExecutor, ScenarioStepType.QUEUE_CHECK)),
-                Runnable::run);
+                Runnable::run, cancellationChecker);
 
         engine.runScenario(10L, 2L);
 
@@ -255,7 +269,7 @@ class ScenarioExecutionEngineTest {
 
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
-                List.of(new RecordingExecutor(null)), Runnable::run);
+                List.of(new RecordingExecutor(null)), Runnable::run, cancellationChecker);
 
         engine.runScenario(10L, 999L);
 
@@ -290,7 +304,7 @@ class ScenarioExecutionEngineTest {
 
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
-                List.of(executorThatWrapsACause), Runnable::run);
+                List.of(executorThatWrapsACause), Runnable::run, cancellationChecker);
 
         engine.runScenario(10L);
 
@@ -302,11 +316,16 @@ class ScenarioExecutionEngineTest {
     @Test
     void doesNotDeadlockOnLinearChainLongerThanExecutorThreadCount() {
         // Регрессия: до фикса runScenario->executeStepRecursively рекурсивно звал
-        // CompletableFuture.runAsync(...).join() на каждом уровне цепочки — каждый уровень навсегда
-        // занимал отдельный поток пула, ожидая следующий. На пуле с 2 потоками и цепочкой из 6
-        // последовательных шагов (queueIn->queueOut->job->checkInput->checkOutput и т.п.) 3-й
-        // уровень уже не находил свободный поток и вис вечно, хотя очередь задач не была заполнена
-        // (ThreadPoolExecutor не создаёт новые потоки сверх занятых core, пока очередь не полна).
+        // CompletableFuture.runAsync(...).join() на каждом уровне цепочки — каждый
+        // уровень навсегда
+        // занимал отдельный поток пула, ожидая следующий. На пуле с 2 потоками и
+        // цепочкой из 6
+        // последовательных шагов (queueIn->queueOut->job->checkInput->checkOutput и
+        // т.п.) 3-й
+        // уровень уже не находил свободный поток и вис вечно, хотя очередь задач не
+        // была заполнена
+        // (ThreadPoolExecutor не создаёт новые потоки сверх занятых core, пока очередь
+        // не полна).
         List<ScenarioStep> chain = List.of(
                 step(1L, ScenarioStepType.QUEUE, "s1"), step(2L, ScenarioStepType.QUEUE, "s2"),
                 step(3L, ScenarioStepType.JOB, "s3"), step(4L, ScenarioStepType.QUEUE, "s4"),
@@ -322,7 +341,7 @@ class ScenarioExecutionEngineTest {
             ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                     stepRepository, edgeRepository, runRepository, stepRunRepository,
                     List.of(succeedingExecutor, alsoSupports(succeedingExecutor, ScenarioStepType.QUEUE)),
-                    boundedPool);
+                    boundedPool, cancellationChecker);
 
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> engine.runScenario(10L));
         } finally {
@@ -335,7 +354,8 @@ class ScenarioExecutionEngineTest {
 
     @Test
     void fanInStepRunsOnceOnlyAfterAllParentsSucceed() {
-        // queueA -> join, queueB -> join: join должен подождать ОБОИХ родителей и выполниться один раз
+        // queueA -> join, queueB -> join: join должен подождать ОБОИХ родителей и
+        // выполниться один раз
         ScenarioStep queueA = step(1L, ScenarioStepType.QUEUE, "queueA");
         ScenarioStep queueB = step(2L, ScenarioStepType.QUEUE, "queueB");
         ScenarioStep join = step(3L, ScenarioStepType.JOB, "join");
@@ -360,7 +380,7 @@ class ScenarioExecutionEngineTest {
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
                 List.of(joinExecutor, alsoSupports(succeedingExecutor, ScenarioStepType.QUEUE)),
-                Executors.newFixedThreadPool(2));
+                Executors.newFixedThreadPool(2), cancellationChecker);
 
         engine.runScenario(10L);
 
@@ -408,7 +428,7 @@ class ScenarioExecutionEngineTest {
 
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
-                List.of(joinExecutor, failingQueueB), Executors.newFixedThreadPool(2));
+                List.of(joinExecutor, failingQueueB), Executors.newFixedThreadPool(2), cancellationChecker);
 
         engine.runScenario(10L);
 
@@ -419,8 +439,10 @@ class ScenarioExecutionEngineTest {
 
     @Test
     void fanInStepRunsWhenOtherBranchDoesNotExistInThisRunDueToStartStepId() {
-        // queueA -> join, queueB -> join; запуск с queueA не должен ждать queueB — той ветки нет в
-        // этом прогоне (пользовательский сценарий: запуск с места, где одна из веток fan-in не
+        // queueA -> join, queueB -> join; запуск с queueA не должен ждать queueB — той
+        // ветки нет в
+        // этом прогоне (пользовательский сценарий: запуск с места, где одна из веток
+        // fan-in не
         // существует в текущем прогоне)
         ScenarioStep queueA = step(1L, ScenarioStepType.QUEUE, "queueA");
         ScenarioStep queueB = step(2L, ScenarioStepType.QUEUE, "queueB");
@@ -433,7 +455,7 @@ class ScenarioExecutionEngineTest {
         ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
                 stepRepository, edgeRepository, runRepository, stepRunRepository,
                 List.of(succeedingExecutor, alsoSupports(succeedingExecutor, ScenarioStepType.QUEUE)),
-                Runnable::run);
+                Runnable::run, cancellationChecker);
 
         engine.runScenario(10L, 1L);
 
@@ -441,6 +463,58 @@ class ScenarioExecutionEngineTest {
         assertThat(stepRunFor(2L).getStatus()).isEqualTo(RunStatus.PENDING);
         assertThat(stepRunFor(3L).getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         assertThat(run.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
+    }
+
+    @Test
+    void doesNotStartTheRunWhenItWasStoppedBeforeTheEnginePickedItUp() {
+        run.markRunning();
+        run.finish(RunStatus.STOPPED);
+        ScenarioStep job = step(1L, ScenarioStepType.JOB, "job");
+        when(stepRepository.findByScenarioIdOrderByPosition(100L)).thenReturn(List.of(job));
+
+        ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
+                stepRepository, edgeRepository, runRepository, stepRunRepository,
+                List.of(new RecordingExecutor(null)), Runnable::run, cancellationChecker);
+
+        engine.runScenario(10L);
+
+        assertThat(savedStepRunsById).isEmpty();
+        assertThat(run.getStatus()).isEqualTo(RunStatus.STOPPED);
+    }
+
+    @Test
+    void doesNotStartStepsAndKeepsThemPendingWhenTheRunWasStopped() {
+        run.markRunning();
+        when(cancellationChecker.isStopped(10L)).thenReturn(true);
+        ScenarioStep job = step(1L, ScenarioStepType.JOB, "job");
+        when(stepRepository.findByScenarioIdOrderByPosition(100L)).thenReturn(List.of(job));
+
+        ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
+                stepRepository, edgeRepository, runRepository, stepRunRepository,
+                List.of(new RecordingExecutor(null)), Runnable::run, cancellationChecker);
+
+        engine.runScenario(10L);
+
+        assertThat(savedStepRunsById.values()).allMatch(sr -> sr.getStatus() == RunStatus.PENDING);
+    }
+
+    @Test
+    void keepsTheStoppedStatusWhenTheRunWasStoppedWhileStepsWereExecuting() {
+        run.markRunning();
+        // runStep - прогон не тронут, финальная проверка - уже остановлен
+        when(cancellationChecker.isStopped(10L)).thenReturn(false, true);
+        ScenarioStep job = step(1L, ScenarioStepType.JOB, "job");
+        when(stepRepository.findByScenarioIdOrderByPosition(100L)).thenReturn(List.of(job));
+
+        ScenarioExecutionEngine engine = new ScenarioExecutionEngine(
+                stepRepository, edgeRepository, runRepository, stepRunRepository,
+                List.of(new RecordingExecutor(null)), Runnable::run, cancellationChecker);
+
+        engine.runScenario(10L);
+
+        // save вызван ровно один раз (markRunning в начале); финальный finish не
+        // сохранён - STOPPED не перезаписан
+        verify(runRepository, times(1)).save(any());
     }
 
     private StepExecutor alsoSupports(StepExecutor delegate, ScenarioStepType type) {
